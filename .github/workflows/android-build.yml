@@ -54,15 +54,11 @@ jobs:
         run: echo "QT_HOST_PATH=$QT_ROOT_DIR" >> "$GITHUB_ENV"
 
       - name: Qt for Android
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: ${{ env.QT_VERSION }}
-          host: linux
-          target: android
-          arch: android_arm64_v8a
-          modules: "qtnetworkauth qt5compat"
-          dir: ${{ runner.temp }}/qt-android
-          cache: true
+        shell: bash
+        run: |
+          python3 -m pip install "aqtinstall==3.3.*"
+          python3 -m aqt install-qt linux android "${QT_VERSION}" android_arm64_v8a -m qtnetworkauth qt5compat -O "${RUNNER_TEMP}/qt-android"
+          echo "QT_ANDROID_ROOT=${RUNNER_TEMP}/qt-android/${QT_VERSION}/android_arm64_v8a" >> "$GITHUB_ENV"
 
       - name: Android SDK and NDK
         shell: bash
@@ -74,7 +70,7 @@ jobs:
       - name: Configure
         shell: bash
         run: |
-          "$QT_ROOT_DIR/bin/qt-cmake" -S . -B build -G Ninja \
+          "$QT_ANDROID_ROOT/bin/qt-cmake" -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DQT_HOST_PATH="$QT_HOST_PATH" \
             -DANDROID_ABI=arm64-v8a \
