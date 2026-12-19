@@ -1,0 +1,117 @@
+name: Android build
+
+on:
+  workflow_dispatch:
+    inputs:
+      qt_version:
+        description: Qt version (must match what Audacity 4 requires)
+        default: "6.8.3"
+      ndk_version:
+        description: NDK version (must match the Qt version)
+        default: "26.1.10909125"
+      cmake_args:
+        description: Extra CMake arguments
+        default: ""
+  push:
+    branches: [android-port]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      QT_VERSION: ${{ inputs.qt_version || '6.8.3' }}
+      NDK_VERSION: ${{ inputs.ndk_version || '26.1.10909125' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: System packages
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libxkbcommon-dev
+
+      - name: Qt host tools
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: desktop
+          arch: linux_gcc_64
+          modules: "qtnetworkauth qt5compat"
+          dir: ${{ runner.temp }}/qt-host
+          cache: true
+
+      - name: Record host Qt path
+        shell: bash
+        run: echo "QT_HOST_PATH=$QT_ROOT_DIR" >> "$GITHUB_ENV"
+
+      - name: Qt for Android
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          host: linux
+          target: android
+          arch: android_arm64_v8a
+          modules: "qtnetworkauth qt5compat"
+          dir: ${{ runner.temp }}/qt-android
+          cache: true
+
+      - name: Android SDK and NDK
+        shell: bash
+        run: |
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" "platforms;android-34" "build-tools;34.0.0"
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Configure
+        shell: bash
+        run: |
+          "$QT_ROOT_DIR/bin/qt-cmake" -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DQT_HOST_PATH="$QT_HOST_PATH" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-26 \
+            -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
+            ${{ inputs.cmake_args }} 2>&1 | tee configure.log
+
+      - name: Build
+        shell: bash
+        run: cmake --build build --parallel 2>&1 | tee build.log
+
+      - name: Collect packages
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p out
+          find build -name "*.apk" -exec cp {} out/ \; || true
+          find build -name "*.aab" -exec cp {} out/ \; || true
+          ls -la out
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            configure.log
+            build.log
+            build/CMakeFiles/CMakeError.log
+            build/CMakeFiles/CMakeOutput.log
+          if-no-files-found: ignore
+
+      - name: Upload Android package
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audacity-android
+          path: out/
+          if-no-files-found: ignore
