@@ -43,3 +43,9 @@ patch(
 )
 
 force_static_recipes()
+
+patch(
+    "muse_deps/recipes/lame/build.cmake",
+    'if(BD_OS STREQUAL "windows")',
+    'if(BD_OS STREQUAL "windows" OR BD_OS STREQUAL "android")',
+)
