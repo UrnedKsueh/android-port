@@ -161,3 +161,9 @@ def exclude_android_from_q_os_linux():
 
 
 exclude_android_from_q_os_linux()
+
+patch(
+    "muse/framework/ui/graphicsapiprovider.cpp",
+    "#ifdef Q_OS_WASM\nstatic const std::vector<GraphicsApi > ALLOWED_APIS",
+    "#ifdef Q_OS_ANDROID\nstatic const std::vector<GraphicsApi > ALLOWED_APIS = {\n    GraphicsApi::OpenGL,\n    GraphicsApi::Software\n};\n#endif\n\n#ifdef Q_OS_WASM\nstatic const std::vector<GraphicsApi > ALLOWED_APIS",
+)
