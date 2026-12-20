@@ -49,3 +49,9 @@ patch(
     'if(BD_OS STREQUAL "windows")',
     'if(BD_OS STREQUAL "windows" OR BD_OS STREQUAL "android")',
 )
+
+patch(
+    "muse_deps/recipes/portaudio/spec.cmake",
+    "-DPA_BUILD_STATIC=OFF",
+    "-DPA_BUILD_STATIC=ON",
+)
