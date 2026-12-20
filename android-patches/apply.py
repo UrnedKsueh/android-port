@@ -97,3 +97,11 @@ write_file(
     "muse_deps/recipes/wxwidgets/patch/android/wx-chkconf-android.patch",
     WX_CHKCONF_PATCH,
 )
+
+
+for recipe in ["sbsms", "sqlite", "twolame"]:
+    patch(
+        "muse_deps/recipes/%s/build.cmake" % recipe,
+        'if(BD_OS STREQUAL "windows")',
+        'if(BD_OS STREQUAL "windows" OR BD_OS STREQUAL "android")',
+    )
