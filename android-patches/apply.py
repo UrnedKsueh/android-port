@@ -1,3 +1,5 @@
+import glob
+import re
 import sys
 
 
@@ -15,6 +17,23 @@ def patch(path, old, new):
     print("patched:", path)
 
 
+def force_static_recipes():
+    pattern = re.compile(
+        r"(-D(?:BUILD_SHARED_LIBS|EXPAT_SHARED_LIBS|PNG_SHARED|PA_BUILD_SHARED|wxBUILD_SHARED|BUILD_SHARED))=ON"
+    )
+    changed = 0
+    for path in sorted(glob.glob("muse_deps/recipes/*/spec.cmake")):
+        with open(path) as f:
+            s = f.read()
+        n = pattern.sub(r"\1=OFF", s)
+        if n != s:
+            with open(path, "w") as f:
+                f.write(n)
+            print("static:", path)
+            changed += 1
+    print("recipes switched to static:", changed)
+
+
 patch(
     "muse/buildscripts/cmake/GetPlatformInfo.cmake",
     'elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Windows")',
@@ -23,9 +42,4 @@ patch(
     'elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Windows")',
 )
 
-
-patch(
-    "muse_deps/recipes/expat/spec.cmake",
-    "-DEXPAT_SHARED_LIBS=ON",
-    "-DEXPAT_SHARED_LIBS=OFF",
-)
+force_static_recipes()
