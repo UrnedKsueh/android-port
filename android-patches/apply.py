@@ -19,7 +19,7 @@ def patch(path, old, new):
 
 def force_static_recipes():
     pattern = re.compile(
-        r"(-D(?:BUILD_SHARED_LIBS|EXPAT_SHARED_LIBS|PNG_SHARED|PA_BUILD_SHARED|wxBUILD_SHARED|BUILD_SHARED))=ON"
+        r"(-D(?:BUILD_SHARED_LIBS|EXPAT_SHARED_LIBS|PNG_SHARED|PA_BUILD_SHARED|BUILD_SHARED))=ON"
     )
     changed = 0
     for path in sorted(glob.glob("muse_deps/recipes/*/spec.cmake")):
@@ -60,4 +60,11 @@ patch(
     "muse_deps/recipes/libpng/spec.cmake",
     "-DPNG_STATIC=OFF",
     "-DPNG_STATIC=ON",
+)
+
+
+patch(
+    "muse_deps/recipes/wxwidgets/spec.cmake",
+    "    -DwxUSE_SECRETSTORE=OFF\n)",
+    "    -DwxUSE_SECRETSTORE=OFF\n    -DwxUSE_GUI=OFF\n    -DCMAKE_C_FLAGS=-DHAVE_UNISTD_H\n)",
 )
