@@ -22,3 +22,10 @@ patch(
     "    set(OS_IS_ANDROID 1)\n"
     'elseif(${CMAKE_HOST_SYSTEM_NAME} MATCHES "Windows")',
 )
+
+
+patch(
+    "muse_deps/recipes/expat/spec.cmake",
+    "-DEXPAT_SHARED_LIBS=ON",
+    "-DEXPAT_SHARED_LIBS=OFF",
+)
