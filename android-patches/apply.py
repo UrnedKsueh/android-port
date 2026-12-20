@@ -55,3 +55,9 @@ patch(
     "-DPA_BUILD_STATIC=OFF",
     "-DPA_BUILD_STATIC=ON",
 )
+
+patch(
+    "muse_deps/recipes/libpng/spec.cmake",
+    "-DPNG_STATIC=OFF",
+    "-DPNG_STATIC=ON",
+)
