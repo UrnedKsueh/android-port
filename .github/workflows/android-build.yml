@@ -45,7 +45,7 @@ jobs:
           host: linux
           target: desktop
           arch: linux_gcc_64
-          modules: "qtnetworkauth qt5compat"
+          modules: "qtnetworkauth qt5compat qtshadertools qtwebsockets"
           dir: ${{ runner.temp }}/qt-host
           cache: true
 
@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           python3 -m pip install "aqtinstall==3.3.*"
-          python3 -m aqt install-qt linux android "${QT_VERSION}" android_arm64_v8a -m qtnetworkauth qt5compat -O "${RUNNER_TEMP}/qt-android"
+          python3 -m aqt install-qt linux android "${QT_VERSION}" android_arm64_v8a -m qtnetworkauth qt5compat qtshadertools qtwebsockets -O "${RUNNER_TEMP}/qt-android"
           echo "QT_ANDROID_ROOT=${RUNNER_TEMP}/qt-android/${QT_VERSION}/android_arm64_v8a" >> "$GITHUB_ENV"
 
       - name: Android SDK and NDK
