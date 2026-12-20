@@ -1,4 +1,5 @@
 import glob
+import os
 import re
 import sys
 
@@ -123,3 +124,40 @@ patch(
     "if(OS_IS_LIN)\n    set(WXPLATFORM_DEFS -D__WXGTK__)",
     "if(OS_IS_LIN OR OS_IS_ANDROID)\n    set(WXPLATFORM_DEFS -D__WXGTK__)",
 )
+
+
+def exclude_android_from_q_os_linux():
+    roots = ["src", "muse"]
+    exts = (".cpp", ".h", ".hpp", ".cc", ".c")
+    p_defined = re.compile(
+        r"defined\s*\(\s*Q_OS_LINUX\s*\)(?!\s*&&\s*!defined\(Q_OS_ANDROID\))(?!\s*\|\|\s*defined\(Q_OS_ANDROID\))"
+    )
+    p_ifdef = re.compile(r"#(\s*)ifdef\s+Q_OS_LINUX\b")
+    p_ifndef = re.compile(r"#(\s*)ifndef\s+Q_OS_LINUX\b")
+    changed = 0
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            if "thirdparty" in dirpath.split(os.sep):
+                continue
+            for name in filenames:
+                if not name.endswith(exts):
+                    continue
+                path = os.path.join(dirpath, name)
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        s = f.read()
+                except UnicodeDecodeError:
+                    continue
+                if "Q_OS_LINUX" not in s:
+                    continue
+                n = p_defined.sub("(defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID))", s)
+                n = p_ifdef.sub(r"#\1if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)", n)
+                n = p_ifndef.sub(r"#\1if !defined(Q_OS_LINUX) || defined(Q_OS_ANDROID)", n)
+                if n != s:
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(n)
+                    changed += 1
+    print("files excluded from android linux paths:", changed)
+
+
+exclude_android_from_q_os_linux()
