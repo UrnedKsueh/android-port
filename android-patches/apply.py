@@ -68,3 +68,24 @@ patch(
     "    -DwxUSE_SECRETSTORE=OFF\n)",
     "    -DwxUSE_SECRETSTORE=OFF\n    -DwxUSE_GUI=OFF\n    -DCMAKE_C_FLAGS=-DHAVE_UNISTD_H\n)",
 )
+
+
+WX_ANDROID_PATCH = '--- a/include/wx/android/config_android.h\t2026-12-20 08:35:30.041463063 +0000\n+++ b/include/wx/android/config_android.h\t2026-12-20 08:35:30.042662341 +0000\n@@ -39,16 +39,9 @@\n #define HAVE_SSIZE_T 1\n #define HAVE_WPRINTF 1\n \n-#define SIZEOF_INT 4\n-#define SIZEOF_LONG 4\n-#define SIZEOF_LONG_LONG 8\n-#define SIZEOF_SIZE_T 4\n-#define SIZEOF_VOID_P 4\n-#define SIZEOF_WCHAR_T 4\n \n #define wxHAVE_PTHREAD_CLEANUP 1\n #define wxNO_WOSTREAM\n-#define wxSIZE_T_IS_UINT 1\n #define wxWCHAR_T_IS_REAL_TYPE 1\n \n #define wxTYPE_SA_HANDLER int\n'
+
+
+def write_file(path, text):
+    import os
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+    print("written:", path)
+
+
+write_file(
+    "muse_deps/recipes/wxwidgets/patch/android/wx-config-android.patch",
+    WX_ANDROID_PATCH,
+)
+write_file(
+    "muse_deps/recipes/wxwidgets/android.cmake",
+    "set(DEP_PATCHES_ANDROID patch/android/wx-config-android.patch)\n",
+)
