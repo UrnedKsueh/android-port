@@ -86,7 +86,7 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cmake --build build --parallel 2>&1 | tee build.log
+        run: cmake --build build --parallel -- -k 0 2>&1 | tee build.log
 
       - name: Collect packages
         if: always()

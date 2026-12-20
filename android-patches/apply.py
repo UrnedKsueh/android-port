@@ -117,3 +117,9 @@ patch(
     'elseif(OS_IS_WASM)\n\nelse()\n    message(FATAL_ERROR "Unsupported Platform: ${CMAKE_HOST_SYSTEM_NAME}")',
     'elseif(OS_IS_WASM)\n\nelseif(OS_IS_ANDROID)\n\nelse()\n    message(FATAL_ERROR "Unsupported Platform: ${CMAKE_HOST_SYSTEM_NAME}")',
 )
+
+patch(
+    "au3/au3defs.cmake",
+    "if(OS_IS_LIN)\n    set(WXPLATFORM_DEFS -D__WXGTK__)",
+    "if(OS_IS_LIN OR OS_IS_ANDROID)\n    set(WXPLATFORM_DEFS -D__WXGTK__)",
+)
