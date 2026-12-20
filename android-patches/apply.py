@@ -87,5 +87,13 @@ write_file(
 )
 write_file(
     "muse_deps/recipes/wxwidgets/android.cmake",
-    "set(DEP_PATCHES_ANDROID patch/android/wx-config-android.patch)\n",
+    "set(DEP_PATCHES_ANDROID patch/android/wx-config-android.patch patch/android/wx-chkconf-android.patch)\n",
+)
+
+
+WX_CHKCONF_PATCH = "--- a/include/wx/android/chkconf.h\t2026-12-20 08:51:33.139086203 +0000\n+++ b/include/wx/android/chkconf.h\t2026-12-20 08:51:33.140277792 +0000\n@@ -15,7 +15,7 @@\n // For Qt under Android, use default configuration procedure as most features\n // should be supported (see documentation for more information)\n \n-#ifndef __WXQT__\n+#if 0\n \n // ----------------------------------------------------------------------------\n // Disable features which don't work (yet) or don't make sense under Android.\n"
+
+write_file(
+    "muse_deps/recipes/wxwidgets/patch/android/wx-chkconf-android.patch",
+    WX_CHKCONF_PATCH,
 )
