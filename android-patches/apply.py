@@ -202,3 +202,21 @@ def install_portaudio_aaudio():
 
 
 install_portaudio_aaudio()
+
+patch(
+    "src/app/CMakeLists.txt",
+    "set_property(TARGET ${EXECUTABLE_NAME} APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})",
+    "set_property(TARGET ${EXECUTABLE_NAME} APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})\n    set_property(TARGET ${EXECUTABLE_NAME} PROPERTY QT_ANDROID_PACKAGE_SOURCE_DIR \"${CMAKE_SOURCE_DIR}/android-patches/android-package\")",
+)
+
+patch(
+    "src/app/main.cpp",
+    "#include <QApplication>\n",
+    "#include <QApplication>\n#ifdef Q_OS_ANDROID\n#include <QPermissions>\n#endif\n",
+)
+
+patch(
+    "src/app/main.cpp",
+    "    commandLineParser.processBuiltinArgs(*qApplication);\n",
+    "    commandLineParser.processBuiltinArgs(*qApplication);\n\n#ifdef Q_OS_ANDROID\n    {\n        QMicrophonePermission microphonePermission;\n        if (qApplication->checkPermission(microphonePermission) == Qt::PermissionStatus::Undetermined) {\n            qApplication->requestPermission(microphonePermission, [](const QPermission&) {});\n        }\n    }\n#endif\n",
+)
