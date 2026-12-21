@@ -1,0 +1,846 @@
+--- a/CMakeLists.txt	2021-04-01 00:17:30.000000000 +0000
++++ b/CMakeLists.txt	2026-12-21 06:29:27.281929008 +0000
+@@ -273,6 +273,12 @@
+     ENDIF()
+ 
+   ELSEIF(UNIX)
++  IF(ANDROID)
++    SET(PA_AAUDIO_SOURCES src/hostapi/aaudio/pa_android_aaudio.c)
++    SOURCE_GROUP("hostapi\\aaudio" FILES ${PA_AAUDIO_SOURCES})
++    SET(PA_SOURCES ${PA_SOURCES} ${PA_AAUDIO_SOURCES})
++    SET(PA_PRIVATE_COMPILE_DEFINITIONS ${PA_PRIVATE_COMPILE_DEFINITIONS} PA_USE_AAUDIO)
++  ENDIF()
+ 
+     FIND_PACKAGE(Jack)
+     IF(JACK_FOUND)
+--- a/src/hostapi/aaudio/pa_android_aaudio.c	1970-01-01 00:00:00.000000000 +0000
++++ b/src/hostapi/aaudio/pa_android_aaudio.c	2026-12-21 06:29:27.260172702 +0000
+@@ -0,0 +1,807 @@
++#include <stdlib.h>
++#include <string.h>
++#include <dlfcn.h>
++#include <stdatomic.h>
++
++#include <aaudio/AAudio.h>
++
++#include "portaudio.h"
++#include "pa_util.h"
++#include "pa_allocation.h"
++#include "pa_hostapi.h"
++#include "pa_stream.h"
++#include "pa_cpuload.h"
++#include "pa_process.h"
++#include "pa_ringbuffer.h"
++#include "pa_debugprint.h"
++
++#define PA_AAUDIO_RING_FRAMES 32768
++#define PA_AAUDIO_STOP_TIMEOUT_MS 2000
++
++typedef struct
++{
++    void *lib;
++    aaudio_result_t (*createStreamBuilder)(AAudioStreamBuilder **);
++    aaudio_result_t (*builderDelete)(AAudioStreamBuilder *);
++    void (*setDirection)(AAudioStreamBuilder *, aaudio_direction_t);
++    void (*setSampleRate)(AAudioStreamBuilder *, int32_t);
++    void (*setChannelCount)(AAudioStreamBuilder *, int32_t);
++    void (*setFormat)(AAudioStreamBuilder *, aaudio_format_t);
++    void (*setSharingMode)(AAudioStreamBuilder *, aaudio_sharing_mode_t);
++    void (*setPerformanceMode)(AAudioStreamBuilder *, aaudio_performance_mode_t);
++    void (*setDataCallback)(AAudioStreamBuilder *, AAudioStream_dataCallback, void *);
++    void (*setErrorCallback)(AAudioStreamBuilder *, AAudioStream_errorCallback, void *);
++    void (*setInputPreset)(AAudioStreamBuilder *, aaudio_input_preset_t);
++    aaudio_result_t (*openStream)(AAudioStreamBuilder *, AAudioStream **);
++    aaudio_result_t (*streamClose)(AAudioStream *);
++    aaudio_result_t (*requestStart)(AAudioStream *);
++    aaudio_result_t (*requestStop)(AAudioStream *);
++    aaudio_stream_state_t (*getState)(AAudioStream *);
++    aaudio_result_t (*waitForStateChange)(AAudioStream *, aaudio_stream_state_t, aaudio_stream_state_t *, int64_t);
++    int32_t (*getSampleRate)(AAudioStream *);
++    int32_t (*getChannelCount)(AAudioStream *);
++}
++PaAAudioApi;
++
++static PaAAudioApi gApi;
++
++#define PA_AAUDIO_LOAD(field, name) \
++    do { \
++        *(void **)(&gApi.field) = dlsym(gApi.lib, name); \
++        if (!gApi.field) return 0; \
++    } while (0)
++
++static int LoadApi(void)
++{
++    if (gApi.lib)
++        return 1;
++    memset(&gApi, 0, sizeof(gApi));
++    gApi.lib = dlopen("libaaudio.so", RTLD_NOW);
++    if (!gApi.lib)
++        return 0;
++    PA_AAUDIO_LOAD(createStreamBuilder, "AAudio_createStreamBuilder");
++    PA_AAUDIO_LOAD(builderDelete, "AAudioStreamBuilder_delete");
++    PA_AAUDIO_LOAD(setDirection, "AAudioStreamBuilder_setDirection");
++    PA_AAUDIO_LOAD(setSampleRate, "AAudioStreamBuilder_setSampleRate");
++    PA_AAUDIO_LOAD(setChannelCount, "AAudioStreamBuilder_setChannelCount");
++    PA_AAUDIO_LOAD(setFormat, "AAudioStreamBuilder_setFormat");
++    PA_AAUDIO_LOAD(setSharingMode, "AAudioStreamBuilder_setSharingMode");
++    PA_AAUDIO_LOAD(setPerformanceMode, "AAudioStreamBuilder_setPerformanceMode");
++    PA_AAUDIO_LOAD(setDataCallback, "AAudioStreamBuilder_setDataCallback");
++    PA_AAUDIO_LOAD(setErrorCallback, "AAudioStreamBuilder_setErrorCallback");
++    PA_AAUDIO_LOAD(openStream, "AAudioStreamBuilder_openStream");
++    PA_AAUDIO_LOAD(streamClose, "AAudioStream_close");
++    PA_AAUDIO_LOAD(requestStart, "AAudioStream_requestStart");
++    PA_AAUDIO_LOAD(requestStop, "AAudioStream_requestStop");
++    PA_AAUDIO_LOAD(getState, "AAudioStream_getState");
++    PA_AAUDIO_LOAD(waitForStateChange, "AAudioStream_waitForStateChange");
++    PA_AAUDIO_LOAD(getSampleRate, "AAudioStream_getSampleRate");
++    PA_AAUDIO_LOAD(getChannelCount, "AAudioStream_getChannelCount");
++    *(void **)(&gApi.setInputPreset) = dlsym(gApi.lib, "AAudioStreamBuilder_setInputPreset");
++    return 1;
++}
++
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++
++PaError PaAAudio_Initialize(PaUtilHostApiRepresentation **hostApi, PaHostApiIndex index);
++
++#ifdef __cplusplus
++}
++#endif
++
++static void Terminate(struct PaUtilHostApiRepresentation *hostApi);
++static PaError IsFormatSupported(struct PaUtilHostApiRepresentation *hostApi,
++                                 const PaStreamParameters *inputParameters,
++                                 const PaStreamParameters *outputParameters,
++                                 double sampleRate);
++static PaError OpenStream(struct PaUtilHostApiRepresentation *hostApi,
++                          PaStream **s,
++                          const PaStreamParameters *inputParameters,
++                          const PaStreamParameters *outputParameters,
++                          double sampleRate,
++                          unsigned long framesPerBuffer,
++                          PaStreamFlags streamFlags,
++                          PaStreamCallback *streamCallback,
++                          void *userData);
++static PaError CloseStream(PaStream *stream);
++static PaError StartStream(PaStream *stream);
++static PaError StopStream(PaStream *stream);
++static PaError AbortStream(PaStream *stream);
++static PaError IsStreamStopped(PaStream *s);
++static PaError IsStreamActive(PaStream *stream);
++static PaTime GetStreamTime(PaStream *stream);
++static double GetStreamCpuLoad(PaStream *stream);
++
++#define PA_AAUDIO_SET_LAST_HOST_ERROR(errorCode, errorText) \
++    PaUtil_SetLastHostErrorInfo(paInDevelopment, errorCode, errorText)
++
++#define PA_AAUDIO_OUTPUT_DEVICE 0
++#define PA_AAUDIO_INPUT_DEVICE 1
++
++typedef struct
++{
++    PaUtilHostApiRepresentation inheritedHostApiRep;
++    PaUtilStreamInterface callbackStreamInterface;
++    PaUtilAllocationGroup *allocations;
++}
++PaAAudioHostApiRepresentation;
++
++typedef struct PaAAudioStream
++{
++    PaUtilStreamRepresentation streamRepresentation;
++    PaUtilCpuLoadMeasurer cpuLoadMeasurer;
++    PaUtilBufferProcessor bufferProcessor;
++
++    AAudioStream *outStream;
++    AAudioStream *inStream;
++    int inChannels;
++    int outChannels;
++    double sampleRate;
++
++    PaUtilRingBuffer inRing;
++    void *inRingData;
++    float *inTemp;
++    int32_t inTempFrames;
++
++    int callbackResult;
++    atomic_int isActive;
++    atomic_int isStopped;
++    atomic_int stopRequested;
++    atomic_int finishedPending;
++}
++PaAAudioStream;
++
++PaError PaAAudio_Initialize(PaUtilHostApiRepresentation **hostApi, PaHostApiIndex hostApiIndex)
++{
++    PaError result = paNoError;
++    PaAAudioHostApiRepresentation *aaHostApi = NULL;
++    PaDeviceInfo *deviceInfoArray;
++    char *outName;
++    char *inName;
++    PaDeviceInfo *outInfo;
++    PaDeviceInfo *inInfo;
++
++    *hostApi = NULL;
++
++    if (!LoadApi())
++        return paNoError;
++
++    aaHostApi = (PaAAudioHostApiRepresentation *)PaUtil_AllocateMemory(sizeof(PaAAudioHostApiRepresentation));
++    if (!aaHostApi)
++    {
++        result = paInsufficientMemory;
++        goto error;
++    }
++
++    aaHostApi->allocations = PaUtil_CreateAllocationGroup();
++    if (!aaHostApi->allocations)
++    {
++        result = paInsufficientMemory;
++        goto error;
++    }
++
++    *hostApi = &aaHostApi->inheritedHostApiRep;
++    (*hostApi)->info.structVersion = 1;
++    (*hostApi)->info.type = paInDevelopment;
++    (*hostApi)->info.name = "Android AAudio";
++    (*hostApi)->info.defaultInputDevice = PA_AAUDIO_INPUT_DEVICE;
++    (*hostApi)->info.defaultOutputDevice = PA_AAUDIO_OUTPUT_DEVICE;
++    (*hostApi)->info.deviceCount = 0;
++
++    (*hostApi)->deviceInfos = (PaDeviceInfo **)PaUtil_GroupAllocateMemory(
++        aaHostApi->allocations, sizeof(PaDeviceInfo *) * 2);
++    if (!(*hostApi)->deviceInfos)
++    {
++        result = paInsufficientMemory;
++        goto error;
++    }
++
++    deviceInfoArray = (PaDeviceInfo *)PaUtil_GroupAllocateMemory(
++        aaHostApi->allocations, sizeof(PaDeviceInfo) * 2);
++    if (!deviceInfoArray)
++    {
++        result = paInsufficientMemory;
++        goto error;
++    }
++
++    outName = (char *)PaUtil_GroupAllocateMemory(aaHostApi->allocations, 32);
++    inName = (char *)PaUtil_GroupAllocateMemory(aaHostApi->allocations, 32);
++    if (!outName || !inName)
++    {
++        result = paInsufficientMemory;
++        goto error;
++    }
++    strcpy(outName, "Android default output");
++    strcpy(inName, "Android default input");
++
++    outInfo = &deviceInfoArray[PA_AAUDIO_OUTPUT_DEVICE];
++    outInfo->structVersion = 2;
++    outInfo->hostApi = hostApiIndex;
++    outInfo->name = outName;
++    outInfo->maxInputChannels = 0;
++    outInfo->maxOutputChannels = 2;
++    outInfo->defaultLowInputLatency = 0.;
++    outInfo->defaultHighInputLatency = 0.;
++    outInfo->defaultLowOutputLatency = 0.04;
++    outInfo->defaultHighOutputLatency = 0.12;
++    outInfo->defaultSampleRate = 48000.;
++
++    inInfo = &deviceInfoArray[PA_AAUDIO_INPUT_DEVICE];
++    inInfo->structVersion = 2;
++    inInfo->hostApi = hostApiIndex;
++    inInfo->name = inName;
++    inInfo->maxInputChannels = 1;
++    inInfo->maxOutputChannels = 0;
++    inInfo->defaultLowInputLatency = 0.04;
++    inInfo->defaultHighInputLatency = 0.12;
++    inInfo->defaultLowOutputLatency = 0.;
++    inInfo->defaultHighOutputLatency = 0.;
++    inInfo->defaultSampleRate = 48000.;
++
++    (*hostApi)->deviceInfos[PA_AAUDIO_OUTPUT_DEVICE] = outInfo;
++    (*hostApi)->deviceInfos[PA_AAUDIO_INPUT_DEVICE] = inInfo;
++    (*hostApi)->info.deviceCount = 2;
++
++    (*hostApi)->Terminate = Terminate;
++    (*hostApi)->OpenStream = OpenStream;
++    (*hostApi)->IsFormatSupported = IsFormatSupported;
++
++    PaUtil_InitializeStreamInterface(&aaHostApi->callbackStreamInterface, CloseStream, StartStream,
++                                     StopStream, AbortStream, IsStreamStopped, IsStreamActive,
++                                     GetStreamTime, GetStreamCpuLoad,
++                                     PaUtil_DummyRead, PaUtil_DummyWrite,
++                                     PaUtil_DummyGetReadAvailable, PaUtil_DummyGetWriteAvailable);
++
++    return result;
++
++error:
++    if (aaHostApi)
++    {
++        if (aaHostApi->allocations)
++        {
++            PaUtil_FreeAllAllocations(aaHostApi->allocations);
++            PaUtil_DestroyAllocationGroup(aaHostApi->allocations);
++        }
++        PaUtil_FreeMemory(aaHostApi);
++    }
++    *hostApi = NULL;
++    return result;
++}
++
++static void Terminate(struct PaUtilHostApiRepresentation *hostApi)
++{
++    PaAAudioHostApiRepresentation *aaHostApi = (PaAAudioHostApiRepresentation *)hostApi;
++
++    if (aaHostApi->allocations)
++    {
++        PaUtil_FreeAllAllocations(aaHostApi->allocations);
++        PaUtil_DestroyAllocationGroup(aaHostApi->allocations);
++    }
++
++    PaUtil_FreeMemory(aaHostApi);
++}
++
++static PaError ValidateParameters(struct PaUtilHostApiRepresentation *hostApi,
++                                  const PaStreamParameters *inputParameters,
++                                  const PaStreamParameters *outputParameters,
++                                  double sampleRate)
++{
++    if (sampleRate < 8000. || sampleRate > 192000.)
++        return paInvalidSampleRate;
++
++    if (inputParameters)
++    {
++        if (inputParameters->sampleFormat & paCustomFormat)
++            return paSampleFormatNotSupported;
++        if (inputParameters->device != PA_AAUDIO_INPUT_DEVICE)
++            return paInvalidDevice;
++        if (inputParameters->channelCount < 1 ||
++            inputParameters->channelCount > hostApi->deviceInfos[PA_AAUDIO_INPUT_DEVICE]->maxInputChannels)
++            return paInvalidChannelCount;
++        if (inputParameters->hostApiSpecificStreamInfo)
++            return paIncompatibleHostApiSpecificStreamInfo;
++    }
++
++    if (outputParameters)
++    {
++        if (outputParameters->sampleFormat & paCustomFormat)
++            return paSampleFormatNotSupported;
++        if (outputParameters->device != PA_AAUDIO_OUTPUT_DEVICE)
++            return paInvalidDevice;
++        if (outputParameters->channelCount < 1 ||
++            outputParameters->channelCount > hostApi->deviceInfos[PA_AAUDIO_OUTPUT_DEVICE]->maxOutputChannels)
++            return paInvalidChannelCount;
++        if (outputParameters->hostApiSpecificStreamInfo)
++            return paIncompatibleHostApiSpecificStreamInfo;
++    }
++
++    return paNoError;
++}
++
++static PaError IsFormatSupported(struct PaUtilHostApiRepresentation *hostApi,
++                                 const PaStreamParameters *inputParameters,
++                                 const PaStreamParameters *outputParameters,
++                                 double sampleRate)
++{
++    PaError result = ValidateParameters(hostApi, inputParameters, outputParameters, sampleRate);
++    if (result != paNoError)
++        return result;
++    return paFormatIsSupported;
++}
++
++static int FramesToNextPowerOfTwo(int frames)
++{
++    int p = 1;
++    while (p < frames)
++        p <<= 1;
++    return p;
++}
++
++static void FinishStream(PaAAudioStream *stream)
++{
++    atomic_store(&stream->isActive, 0);
++    if (atomic_exchange(&stream->finishedPending, 0))
++    {
++        if (stream->streamRepresentation.streamFinishedCallback != 0)
++            stream->streamRepresentation.streamFinishedCallback(stream->streamRepresentation.userData);
++    }
++}
++
++static aaudio_data_callback_result_t HandleCallbackResult(PaAAudioStream *stream, int callbackResult)
++{
++    stream->callbackResult = callbackResult;
++
++    if (callbackResult == paContinue)
++        return AAUDIO_CALLBACK_RESULT_CONTINUE;
++
++    if (callbackResult == paComplete && !PaUtil_IsBufferProcessorOutputEmpty(&stream->bufferProcessor))
++        return AAUDIO_CALLBACK_RESULT_CONTINUE;
++
++    FinishStream(stream);
++    return AAUDIO_CALLBACK_RESULT_STOP;
++}
++
++static aaudio_data_callback_result_t OutputDataCallback(AAudioStream *as, void *userData, void *audioData, int32_t numFrames)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)userData;
++    PaStreamCallbackTimeInfo timeInfo = {0, 0, 0};
++    PaStreamCallbackFlags flags = 0;
++    unsigned long framesProcessed;
++    int callbackResult;
++    (void)as;
++
++    if (atomic_load(&stream->stopRequested) || !atomic_load(&stream->isActive))
++    {
++        memset(audioData, 0, (size_t)numFrames * (size_t)stream->outChannels * sizeof(float));
++        return AAUDIO_CALLBACK_RESULT_CONTINUE;
++    }
++
++    PaUtil_BeginCpuLoadMeasurement(&stream->cpuLoadMeasurer);
++
++    timeInfo.currentTime = PaUtil_GetTime();
++    timeInfo.inputBufferAdcTime = timeInfo.currentTime - stream->streamRepresentation.streamInfo.inputLatency;
++    timeInfo.outputBufferDacTime = timeInfo.currentTime + stream->streamRepresentation.streamInfo.outputLatency;
++
++    if (stream->inChannels > 0)
++    {
++        ring_buffer_size_t got;
++        if (numFrames > stream->inTempFrames)
++        {
++            float *grown = (float *)PaUtil_AllocateMemory((size_t)numFrames * (size_t)stream->inChannels * sizeof(float));
++            if (grown)
++            {
++                PaUtil_FreeMemory(stream->inTemp);
++                stream->inTemp = grown;
++                stream->inTempFrames = numFrames;
++            }
++        }
++        if (numFrames <= stream->inTempFrames)
++        {
++            got = PaUtil_ReadRingBuffer(&stream->inRing, stream->inTemp, (ring_buffer_size_t)numFrames);
++            if (got < (ring_buffer_size_t)numFrames)
++            {
++                memset(stream->inTemp + (size_t)got * (size_t)stream->inChannels, 0,
++                       (size_t)(numFrames - got) * (size_t)stream->inChannels * sizeof(float));
++                flags |= paInputUnderflow;
++            }
++        }
++    }
++
++    PaUtil_BeginBufferProcessing(&stream->bufferProcessor, &timeInfo, flags);
++
++    if (stream->inChannels > 0)
++    {
++        PaUtil_SetInputFrameCount(&stream->bufferProcessor, (unsigned long)numFrames);
++        PaUtil_SetInterleavedInputChannels(&stream->bufferProcessor, 0, stream->inTemp, 0);
++    }
++
++    PaUtil_SetOutputFrameCount(&stream->bufferProcessor, (unsigned long)numFrames);
++    PaUtil_SetInterleavedOutputChannels(&stream->bufferProcessor, 0, audioData, 0);
++
++    callbackResult = stream->callbackResult;
++    framesProcessed = PaUtil_EndBufferProcessing(&stream->bufferProcessor, &callbackResult);
++
++    PaUtil_EndCpuLoadMeasurement(&stream->cpuLoadMeasurer, framesProcessed);
++
++    return HandleCallbackResult(stream, callbackResult);
++}
++
++static aaudio_data_callback_result_t InputDataCallback(AAudioStream *as, void *userData, void *audioData, int32_t numFrames)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)userData;
++    PaStreamCallbackTimeInfo timeInfo = {0, 0, 0};
++    unsigned long framesProcessed;
++    int callbackResult;
++    (void)as;
++
++    if (atomic_load(&stream->stopRequested) || !atomic_load(&stream->isActive))
++        return AAUDIO_CALLBACK_RESULT_CONTINUE;
++
++    if (stream->outStream)
++    {
++        PaUtil_WriteRingBuffer(&stream->inRing, audioData, (ring_buffer_size_t)numFrames);
++        return AAUDIO_CALLBACK_RESULT_CONTINUE;
++    }
++
++    PaUtil_BeginCpuLoadMeasurement(&stream->cpuLoadMeasurer);
++
++    timeInfo.currentTime = PaUtil_GetTime();
++    timeInfo.inputBufferAdcTime = timeInfo.currentTime - stream->streamRepresentation.streamInfo.inputLatency;
++    timeInfo.outputBufferDacTime = 0;
++
++    PaUtil_BeginBufferProcessing(&stream->bufferProcessor, &timeInfo, 0);
++    PaUtil_SetInputFrameCount(&stream->bufferProcessor, (unsigned long)numFrames);
++    PaUtil_SetInterleavedInputChannels(&stream->bufferProcessor, 0, audioData, 0);
++
++    callbackResult = stream->callbackResult;
++    framesProcessed = PaUtil_EndBufferProcessing(&stream->bufferProcessor, &callbackResult);
++
++    PaUtil_EndCpuLoadMeasurement(&stream->cpuLoadMeasurer, framesProcessed);
++
++    return HandleCallbackResult(stream, callbackResult);
++}
++
++static void ErrorCallback(AAudioStream *as, void *userData, aaudio_result_t error)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)userData;
++    (void)as;
++    (void)error;
++    FinishStream(stream);
++}
++
++static PaError OpenAAudioStream(AAudioStream **out, aaudio_direction_t direction, int channels, int sampleRate,
++                                AAudioStream_dataCallback dataCallback, void *userData)
++{
++    int attempt;
++    int usePreset = (direction == AAUDIO_DIRECTION_INPUT && gApi.setInputPreset != NULL);
++
++    for (attempt = 0; attempt < 2; ++attempt)
++    {
++        AAudioStreamBuilder *builder = NULL;
++        aaudio_result_t r = gApi.createStreamBuilder(&builder);
++        if (r != AAUDIO_OK)
++        {
++            PA_AAUDIO_SET_LAST_HOST_ERROR(r, "AAudio could not create a stream builder");
++            return paUnanticipatedHostError;
++        }
++
++        gApi.setDirection(builder, direction);
++        gApi.setSampleRate(builder, sampleRate);
++        gApi.setChannelCount(builder, channels);
++        gApi.setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
++        gApi.setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
++        gApi.setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_NONE);
++        if (usePreset)
++            gApi.setInputPreset(builder, AAUDIO_INPUT_PRESET_UNPROCESSED);
++        gApi.setDataCallback(builder, dataCallback, userData);
++        gApi.setErrorCallback(builder, ErrorCallback, userData);
++
++        r = gApi.openStream(builder, out);
++        gApi.builderDelete(builder);
++
++        if (r == AAUDIO_OK)
++            return paNoError;
++
++        if (usePreset)
++        {
++            usePreset = 0;
++            continue;
++        }
++
++        PA_AAUDIO_SET_LAST_HOST_ERROR(r, "AAudio could not open the audio stream");
++        return paUnanticipatedHostError;
++    }
++
++    return paUnanticipatedHostError;
++}
++
++static PaError OpenStream(struct PaUtilHostApiRepresentation *hostApi,
++                          PaStream **s,
++                          const PaStreamParameters *inputParameters,
++                          const PaStreamParameters *outputParameters,
++                          double sampleRate,
++                          unsigned long framesPerBuffer,
++                          PaStreamFlags streamFlags,
++                          PaStreamCallback *streamCallback,
++                          void *userData)
++{
++    PaError result;
++    PaAAudioHostApiRepresentation *aaHostApi = (PaAAudioHostApiRepresentation *)hostApi;
++    PaAAudioStream *stream = NULL;
++    int inputChannelCount = 0;
++    int outputChannelCount = 0;
++    PaSampleFormat inputSampleFormat = paFloat32;
++    PaSampleFormat outputSampleFormat = paFloat32;
++    int ringBuilt = 0;
++
++    if (!streamCallback)
++        return paInvalidFlag;
++
++    result = ValidateParameters(hostApi, inputParameters, outputParameters, sampleRate);
++    if (result != paNoError)
++        return result;
++
++    if ((streamFlags & paPlatformSpecificFlags) != 0)
++        return paInvalidFlag;
++
++    if (inputParameters)
++    {
++        inputChannelCount = inputParameters->channelCount;
++        inputSampleFormat = inputParameters->sampleFormat;
++    }
++
++    if (outputParameters)
++    {
++        outputChannelCount = outputParameters->channelCount;
++        outputSampleFormat = outputParameters->sampleFormat;
++    }
++
++    stream = (PaAAudioStream *)PaUtil_AllocateMemory(sizeof(PaAAudioStream));
++    if (!stream)
++        return paInsufficientMemory;
++
++    memset(stream, 0, sizeof(PaAAudioStream));
++
++    PaUtil_InitializeStreamRepresentation(&stream->streamRepresentation,
++                                          &aaHostApi->callbackStreamInterface, streamCallback, userData);
++    PaUtil_InitializeCpuLoadMeasurer(&stream->cpuLoadMeasurer, sampleRate);
++
++    result = PaUtil_InitializeBufferProcessor(&stream->bufferProcessor,
++                                              inputChannelCount, inputSampleFormat, paFloat32,
++                                              outputChannelCount, outputSampleFormat, paFloat32,
++                                              sampleRate, streamFlags, framesPerBuffer,
++                                              2048, paUtilUnknownHostBufferSize,
++                                              streamCallback, userData);
++    if (result != paNoError)
++    {
++        PaUtil_TerminateStreamRepresentation(&stream->streamRepresentation);
++        PaUtil_FreeMemory(stream);
++        return result;
++    }
++
++    stream->inChannels = inputChannelCount;
++    stream->outChannels = outputChannelCount;
++    stream->sampleRate = sampleRate;
++    stream->callbackResult = paContinue;
++    atomic_init(&stream->isActive, 0);
++    atomic_init(&stream->isStopped, 1);
++    atomic_init(&stream->stopRequested, 0);
++    atomic_init(&stream->finishedPending, 0);
++
++    if (inputChannelCount > 0 && outputChannelCount > 0)
++    {
++        int ringFrames = FramesToNextPowerOfTwo(PA_AAUDIO_RING_FRAMES);
++        stream->inRingData = PaUtil_AllocateMemory((size_t)ringFrames * (size_t)inputChannelCount * sizeof(float));
++        stream->inTempFrames = 8192;
++        stream->inTemp = (float *)PaUtil_AllocateMemory((size_t)stream->inTempFrames * (size_t)inputChannelCount * sizeof(float));
++        if (!stream->inRingData || !stream->inTemp)
++        {
++            result = paInsufficientMemory;
++            goto error;
++        }
++        if (PaUtil_InitializeRingBuffer(&stream->inRing, (ring_buffer_size_t)(inputChannelCount * sizeof(float)),
++                                        (ring_buffer_size_t)ringFrames, stream->inRingData) < 0)
++        {
++            result = paInternalError;
++            goto error;
++        }
++        ringBuilt = 1;
++    }
++    (void)ringBuilt;
++
++    if (inputChannelCount > 0)
++    {
++        result = OpenAAudioStream(&stream->inStream, AAUDIO_DIRECTION_INPUT, inputChannelCount,
++                                  (int)sampleRate, InputDataCallback, stream);
++        if (result != paNoError)
++            goto error;
++        if (gApi.getChannelCount(stream->inStream) != inputChannelCount)
++        {
++            result = paInvalidChannelCount;
++            goto error;
++        }
++    }
++
++    if (outputChannelCount > 0)
++    {
++        result = OpenAAudioStream(&stream->outStream, AAUDIO_DIRECTION_OUTPUT, outputChannelCount,
++                                  (int)sampleRate, OutputDataCallback, stream);
++        if (result != paNoError)
++            goto error;
++        if (gApi.getChannelCount(stream->outStream) != outputChannelCount)
++        {
++            result = paInvalidChannelCount;
++            goto error;
++        }
++    }
++
++    stream->streamRepresentation.streamInfo.inputLatency =
++        (PaTime)(inputChannelCount > 0 ? (outputChannelCount > 0 ? 0.06 : 0.04) : 0.0);
++    stream->streamRepresentation.streamInfo.outputLatency = (PaTime)(outputChannelCount > 0 ? 0.04 : 0.0);
++    stream->streamRepresentation.streamInfo.sampleRate = sampleRate;
++
++    *s = (PaStream *)stream;
++    return paNoError;
++
++error:
++    if (stream->inStream)
++        gApi.streamClose(stream->inStream);
++    if (stream->outStream)
++        gApi.streamClose(stream->outStream);
++    if (stream->inRingData)
++        PaUtil_FreeMemory(stream->inRingData);
++    if (stream->inTemp)
++        PaUtil_FreeMemory(stream->inTemp);
++    PaUtil_TerminateBufferProcessor(&stream->bufferProcessor);
++    PaUtil_TerminateStreamRepresentation(&stream->streamRepresentation);
++    PaUtil_FreeMemory(stream);
++    return result;
++}
++
++static int IsTerminalState(aaudio_stream_state_t state)
++{
++    return state == AAUDIO_STREAM_STATE_STOPPED ||
++           state == AAUDIO_STREAM_STATE_PAUSED ||
++           state == AAUDIO_STREAM_STATE_DISCONNECTED ||
++           state == AAUDIO_STREAM_STATE_CLOSED ||
++           state == AAUDIO_STREAM_STATE_UNINITIALIZED ||
++           state == AAUDIO_STREAM_STATE_OPEN;
++}
++
++static void StopAndWait(AAudioStream *as)
++{
++    int waited = 0;
++    aaudio_stream_state_t state;
++    aaudio_stream_state_t next = AAUDIO_STREAM_STATE_UNKNOWN;
++
++    if (!as)
++        return;
++
++    gApi.requestStop(as);
++
++    state = gApi.getState(as);
++    while (!IsTerminalState(state) && waited < PA_AAUDIO_STOP_TIMEOUT_MS)
++    {
++        gApi.waitForStateChange(as, state, &next, 50 * 1000 * 1000);
++        waited += 50;
++        state = gApi.getState(as);
++    }
++}
++
++static PaError CloseStream(PaStream *s)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)s;
++
++    if (stream->inStream)
++    {
++        StopAndWait(stream->inStream);
++        gApi.streamClose(stream->inStream);
++        stream->inStream = NULL;
++    }
++    if (stream->outStream)
++    {
++        StopAndWait(stream->outStream);
++        gApi.streamClose(stream->outStream);
++        stream->outStream = NULL;
++    }
++
++    if (stream->inRingData)
++        PaUtil_FreeMemory(stream->inRingData);
++    if (stream->inTemp)
++        PaUtil_FreeMemory(stream->inTemp);
++
++    PaUtil_TerminateBufferProcessor(&stream->bufferProcessor);
++    PaUtil_TerminateStreamRepresentation(&stream->streamRepresentation);
++    PaUtil_FreeMemory(stream);
++    return paNoError;
++}
++
++static PaError StartStream(PaStream *s)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)s;
++    aaudio_result_t r;
++
++    PaUtil_ResetBufferProcessor(&stream->bufferProcessor);
++    if (stream->inChannels > 0 && stream->outChannels > 0)
++        PaUtil_FlushRingBuffer(&stream->inRing);
++
++    stream->callbackResult = paContinue;
++    atomic_store(&stream->stopRequested, 0);
++    atomic_store(&stream->finishedPending, 1);
++    atomic_store(&stream->isActive, 1);
++    atomic_store(&stream->isStopped, 0);
++
++    if (stream->inStream)
++    {
++        r = gApi.requestStart(stream->inStream);
++        if (r != AAUDIO_OK)
++        {
++            atomic_store(&stream->isActive, 0);
++            atomic_store(&stream->isStopped, 1);
++            PA_AAUDIO_SET_LAST_HOST_ERROR(r, "AAudio could not start the input stream");
++            return paUnanticipatedHostError;
++        }
++    }
++
++    if (stream->outStream)
++    {
++        r = gApi.requestStart(stream->outStream);
++        if (r != AAUDIO_OK)
++        {
++            if (stream->inStream)
++                StopAndWait(stream->inStream);
++            atomic_store(&stream->isActive, 0);
++            atomic_store(&stream->isStopped, 1);
++            PA_AAUDIO_SET_LAST_HOST_ERROR(r, "AAudio could not start the output stream");
++            return paUnanticipatedHostError;
++        }
++    }
++
++    return paNoError;
++}
++
++static PaError StopStream(PaStream *s)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)s;
++
++    atomic_store(&stream->stopRequested, 1);
++
++    StopAndWait(stream->outStream);
++    StopAndWait(stream->inStream);
++
++    FinishStream(stream);
++    atomic_store(&stream->isStopped, 1);
++    return paNoError;
++}
++
++static PaError AbortStream(PaStream *s)
++{
++    return StopStream(s);
++}
++
++static PaError IsStreamStopped(PaStream *s)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)s;
++    return atomic_load(&stream->isStopped) ? 1 : 0;
++}
++
++static PaError IsStreamActive(PaStream *s)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)s;
++    return atomic_load(&stream->isActive) ? 1 : 0;
++}
++
++static PaTime GetStreamTime(PaStream *s)
++{
++    (void)s;
++    return PaUtil_GetTime();
++}
++
++static double GetStreamCpuLoad(PaStream *s)
++{
++    PaAAudioStream *stream = (PaAAudioStream *)s;
++    return PaUtil_GetCpuLoad(&stream->cpuLoadMeasurer);
++}
+--- a/src/os/unix/pa_unix_hostapis.c	2021-04-01 00:17:30.000000000 +0000
++++ b/src/os/unix/pa_unix_hostapis.c	2026-12-21 06:29:27.281774313 +0000
+@@ -51,6 +51,7 @@
+ PaError PaAsiHpi_Initialize( PaUtilHostApiRepresentation **hostApi, PaHostApiIndex index );
+ PaError PaMacCore_Initialize( PaUtilHostApiRepresentation **hostApi, PaHostApiIndex index );
+ PaError PaSkeleton_Initialize( PaUtilHostApiRepresentation **hostApi, PaHostApiIndex index );
++PaError PaAAudio_Initialize( PaUtilHostApiRepresentation **hostApi, PaHostApiIndex index );
+ 
+ /** Note that on Linux, ALSA is placed before OSS so that the former is preferred over the latter.
+  */
+@@ -95,6 +96,10 @@
+         PaMacCore_Initialize,
+ #endif
+ 
++#if PA_USE_AAUDIO
++        PaAAudio_Initialize,
++#endif
++
+ #if PA_USE_SKELETON
+         PaSkeleton_Initialize,
+ #endif

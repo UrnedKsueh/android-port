@@ -185,3 +185,20 @@ patch(
     'if (!qEnvironmentVariableIsSet("AU_ALLOW_MULTIPLE_PROCESSES")) {',
     '#ifdef Q_OS_ANDROID\n        constexpr bool singleInstanceSupported = false;\n#else\n        constexpr bool singleInstanceSupported = true;\n#endif\n        if (singleInstanceSupported && !qEnvironmentVariableIsSet("AU_ALLOW_MULTIPLE_PROCESSES")) {',
 )
+
+
+def install_portaudio_aaudio():
+    import shutil
+    dst = "muse_deps/recipes/portaudio/patch/android"
+    os.makedirs(dst, exist_ok=True)
+    shutil.copy(
+        "android-patches/portaudio-aaudio.patch",
+        dst + "/0001-android-aaudio-hostapi.patch",
+    )
+    write_file(
+        "muse_deps/recipes/portaudio/android.cmake",
+        "set(DEP_PATCHES_ANDROID patch/android/0001-android-aaudio-hostapi.patch)\n",
+    )
+
+
+install_portaudio_aaudio()
