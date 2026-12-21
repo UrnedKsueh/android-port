@@ -173,3 +173,9 @@ patch(
     "        ${VST3_SDK_PATH}/public.sdk/source/common/threadchecker_mac.mm\n        )\nendif()",
     "        ${VST3_SDK_PATH}/public.sdk/source/common/threadchecker_mac.mm\n        )\nelseif(OS_IS_ANDROID)\n    set(PLATFORM_SRC\n        ${CMAKE_SOURCE_DIR}/android-patches/vst3_module_android.cpp\n        )\nendif()",
 )
+
+patch(
+    "src/app/CMakeLists.txt",
+    'elseif(OS_IS_ANDROID)\n\nelse()\n    message(FATAL_ERROR "Unsupported Platform',
+    'elseif(OS_IS_ANDROID)\n    get_property(_wx_android_libs GLOBAL PROPERTY wxwidgets_INSTALL_LIBRARIES)\n    list(FILTER _wx_android_libs INCLUDE REGEX "[.]so$")\n    set_property(TARGET ${EXECUTABLE_NAME} APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})\n\nelse()\n    message(FATAL_ERROR "Unsupported Platform',
+)
