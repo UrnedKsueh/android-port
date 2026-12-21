@@ -167,3 +167,9 @@ patch(
     "#ifdef Q_OS_WASM\nstatic const std::vector<GraphicsApi > ALLOWED_APIS",
     "#ifdef Q_OS_ANDROID\nstatic const std::vector<GraphicsApi > ALLOWED_APIS = {\n    GraphicsApi::OpenGL,\n    GraphicsApi::Software\n};\n#endif\n\n#ifdef Q_OS_WASM\nstatic const std::vector<GraphicsApi > ALLOWED_APIS",
 )
+
+patch(
+    "thirdparty/vst3/CMakeLists.txt",
+    "        ${VST3_SDK_PATH}/public.sdk/source/common/threadchecker_mac.mm\n        )\nendif()",
+    "        ${VST3_SDK_PATH}/public.sdk/source/common/threadchecker_mac.mm\n        )\nelseif(OS_IS_ANDROID)\n    set(PLATFORM_SRC\n        ${CMAKE_SOURCE_DIR}/android-patches/vst3_module_android.cpp\n        )\nendif()",
+)
