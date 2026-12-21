@@ -179,3 +179,9 @@ patch(
     'elseif(OS_IS_ANDROID)\n\nelse()\n    message(FATAL_ERROR "Unsupported Platform',
     'elseif(OS_IS_ANDROID)\n    get_property(_wx_android_libs GLOBAL PROPERTY wxwidgets_INSTALL_LIBRARIES)\n    list(FILTER _wx_android_libs INCLUDE REGEX "[.]so$")\n    set_property(TARGET ${EXECUTABLE_NAME} APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})\n\nelse()\n    message(FATAL_ERROR "Unsupported Platform',
 )
+
+patch(
+    "src/app/main.cpp",
+    'if (!qEnvironmentVariableIsSet("AU_ALLOW_MULTIPLE_PROCESSES")) {',
+    '#ifdef Q_OS_ANDROID\n        constexpr bool singleInstanceSupported = false;\n#else\n        constexpr bool singleInstanceSupported = true;\n#endif\n        if (singleInstanceSupported && !qEnvironmentVariableIsSet("AU_ALLOW_MULTIPLE_PROCESSES")) {',
+)
