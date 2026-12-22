@@ -220,3 +220,11 @@ patch(
     "    commandLineParser.processBuiltinArgs(*qApplication);\n",
     "    commandLineParser.processBuiltinArgs(*qApplication);\n\n#ifdef Q_OS_ANDROID\n    {\n        QMicrophonePermission microphonePermission;\n        if (qApplication->checkPermission(microphonePermission) == Qt::PermissionStatus::Undetermined) {\n            qApplication->requestPermission(microphonePermission, [](const QPermission&) {});\n        }\n    }\n#endif\n",
 )
+
+# Android's native picker returns content:// URIs, which project files cannot be
+# written to. Qt's own file dialog returns real paths.
+patch(
+    "src/app/main.cpp",
+    "        QMicrophonePermission microphonePermission;\n",
+    "        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);\n        QMicrophonePermission microphonePermission;\n",
+)
