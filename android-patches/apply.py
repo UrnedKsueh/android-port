@@ -228,3 +228,23 @@ patch(
     "        QMicrophonePermission microphonePermission;\n",
     "        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);\n        QMicrophonePermission microphonePermission;\n",
 )
+
+# Full screen: hide the system bars and draw under the camera cutout.
+patch(
+    "muse/framework/ui/internal/guiapplication.cpp",
+    "    window->setVisible(true);\n",
+    "#ifdef Q_OS_ANDROID\n    window->showFullScreen();\n#else\n    window->setVisible(true);\n#endif\n",
+)
+
+# The padding properties need the unversioned import (added in Qt 6.9).
+patch(
+    "src/appshell/qml/Audacity/AppShell/AppWindow.qml",
+    "import QtQuick.Controls 2.15\n",
+    "import QtQuick.Controls\n",
+)
+
+patch(
+    "src/appshell/qml/Audacity/AppShell/AppWindow.qml",
+    "    visible: false\n",
+    "    visible: false\n\n    topPadding: 0\n    leftPadding: 0\n    rightPadding: 0\n    bottomPadding: 0\n",
+)
