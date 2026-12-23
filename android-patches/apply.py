@@ -462,3 +462,129 @@ patch(
     "                        itemsMoveController.start(hoveredItemKey)\n",
     "                        timeline.updateCursorPosition(e.x, e.y)\n                        itemsMoveController.start(hoveredItemKey)\n",
 )
+
+
+# ---- Diagnostics -----------------------------------------------------------
+# The app's crash handler turns a segfault into exit(), which hides the real
+# crash. Leave Android's own handler in place so logcat gets the true backtrace.
+patch(
+    "src/app/main.cpp",
+    "#ifndef MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT\n    signal(SIGSEGV, crashCallback);",
+    "#if !defined(MUSE_MODULE_DIAGNOSTICS_CRASHPAD_CLIENT) && !defined(Q_OS_ANDROID)\n    signal(SIGSEGV, crashCallback);",
+)
+
+# Also record who calls exit(), if anything else does.
+patch(
+    "src/app/main.cpp",
+    "static void app_init_qrc()\n",
+    """#ifdef Q_OS_ANDROID
+#include <android/log.h>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <unwind.h>
+
+static _Unwind_Reason_Code logFrame(struct _Unwind_Context* context, void* arg)
+{
+    int* index = static_cast<int*>(arg);
+    const uintptr_t pc = _Unwind_GetIP(context);
+    Dl_info info = {};
+    if (pc && dladdr(reinterpret_cast<void*>(pc), &info) && info.dli_fname) {
+        __android_log_print(ANDROID_LOG_ERROR, "AudacityExit", "#%02d pc %zx %s %s", *index,
+                            static_cast<size_t>(pc - reinterpret_cast<uintptr_t>(info.dli_fbase)),
+                            info.dli_fname, info.dli_sname ? info.dli_sname : "");
+    }
+    return ++(*index) < 60 ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+static void logExitStack()
+{
+    int index = 0;
+    __android_log_print(ANDROID_LOG_ERROR, "AudacityExit", "exit() was called from:");
+    _Unwind_Backtrace(logFrame, &index);
+}
+#endif
+
+static void app_init_qrc()
+""",
+)
+patch(
+    "src/app/main.cpp",
+    "    int code = qApplication->exec();\n",
+    """#ifdef Q_OS_ANDROID
+    std::atexit(logExitStack);
+#endif
+
+    int code = qApplication->exec();
+
+#ifdef Q_OS_ANDROID
+    __android_log_print(ANDROID_LOG_ERROR, "AudacityExit", "event loop ended, code %d", code);
+#endif
+""",
+)
+
+# The app's own log goes to a private file. Copy it to logcat too.
+patch(
+    "muse/framework/global/globalmodule.cpp",
+    '#include "globalmodule.h"\n',
+    """#include "globalmodule.h"
+
+#ifdef Q_OS_ANDROID
+#include <android/log.h>
+#include "logger.h"
+
+namespace {
+class AndroidLogDest : public muse::logger::LogDest
+{
+public:
+    AndroidLogDest()
+        : muse::logger::LogDest(muse::logger::LogLayout("${type|5} | ${tag|15} | ${message}")) {}
+
+    std::string name() const override { return "AndroidLogDest"; }
+
+    void write(const muse::logger::LogMsg& logMsg) override
+    {
+        __android_log_write(ANDROID_LOG_INFO, "AudacityApp", m_layout.output(logMsg).c_str());
+    }
+};
+}
+#endif
+""",
+)
+patch(
+    "muse/framework/global/globalmodule.cpp",
+    "    logger->clearDests();\n",
+    "    logger->clearDests();\n#ifdef Q_OS_ANDROID\n    logger->addDest(new AndroidLogDest());\n#endif\n",
+)
+with open("muse/framework/global/CMakeLists.txt", "a") as f:
+    f.write("\nif (ANDROID)\n    target_link_libraries(muse_global PRIVATE log)\nendif()\n")
+
+# Trace the clip drag and the submenus that still don't open.
+patch(
+    clip + "TracksItemsView.qml",
+    "                if (e.button === Qt.LeftButton) {\n                    if ((root.itemHeaderHovered",
+    """                console.warn("ANDDBG press", Math.round(e.x), Math.round(e.y), "headerHovered", root.itemHeaderHovered,
+                             "headerPressed", prv.itemHeaderPressed, "item", JSON.stringify(root.hoveredItemKey))
+
+                if (e.button === Qt.LeftButton) {
+                    if ((root.itemHeaderHovered""",
+)
+patch(
+    clip + "TracksItemsView.qml",
+    "                    selectionViewController.onPositionChanged(timeline.context.positionToTime(e.x), e.y)\n\n                    snapGuidelineToPosition(e.x)\n",
+    """                    console.warn("ANDDBG drag without move: active", itemsMoveController.active, "moved", itemWasMoved, "pressed", pressed)
+                    selectionViewController.onPositionChanged(timeline.context.positionToTime(e.x), e.y)
+
+                    snapGuidelineToPosition(e.x)
+""",
+)
+patch(
+    clip + "ClipItem.qml",
+    "                    root.headerPressed()\n",
+    '                    console.warn("ANDDBG clip title pressed")\n                    root.headerPressed()\n',
+)
+patch(
+    "muse/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml",
+    '                            if (Qt.platform.os === "android") {\n',
+    '                            if (Qt.platform.os === "android") {\n'
+    '                                console.warn("ANDDBG submenu byHover", byHover, "has", hasSubMenu, "count", subMenuItems ? subMenuItems.length : -1)\n',
+)
