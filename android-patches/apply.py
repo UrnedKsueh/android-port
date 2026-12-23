@@ -248,3 +248,41 @@ patch(
     "    visible: false\n",
     "    visible: false\n\n    topPadding: 0\n    leftPadding: 0\n    rightPadding: 0\n    bottomPadding: 0\n",
 )
+
+# Touch screens report a tap as a hover followed by a click. Submenus opened by
+# the hover were closed again by the click.
+patch(
+    "muse/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml",
+    """                            if (!byHover) {
+                                if (subMenuShowed) {
+                                    root.subMenuLoader.close()
+                                    return
+                                }
+                            }
+""",
+    """                            if (!byHover && subMenuShowed) {
+                                return
+                            }
+""",
+)
+
+# Same problem in the menu bar: switch menus on tap only, not on hover.
+patch(
+    "src/appshell/qml/Audacity/AppShell/platform/AppMenuBar.qml",
+    "                        appMenuModel.openMenu(radioButtonDelegate.menuId, true)\n",
+    "                        // hover switching disabled on touch screens\n",
+)
+
+# Dragging a toolbar by its grip crashes on Android, so hide the grip.
+patch(
+    "muse/framework/dockwindow/qml/Muse/Dock/DockToolBar.qml",
+    "            visible: root.floatable\n",
+    "            visible: false\n",
+)
+
+# A taller clip title strip, so clips can be grabbed and moved with a finger.
+patch(
+    "src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/TracksItemsView.qml",
+    "        readonly property int headerHeight: 20\n",
+    "        readonly property int headerHeight: 32\n",
+)
