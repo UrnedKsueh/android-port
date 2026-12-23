@@ -286,3 +286,179 @@ patch(
     "        readonly property int headerHeight: 20\n",
     "        readonly property int headerHeight: 32\n",
 )
+
+
+# File dialogs: start in device storage instead of the app's private folder.
+def start_file_dialogs_in_device_storage():
+    path = "muse/framework/interactive/internal/interactive.cpp"
+    patch(
+        path,
+        "static io::path_t firstPath(const QStringList& paths)\n",
+        """static QString startPath(const QString& path)
+{
+#ifdef Q_OS_ANDROID
+    if (path.isEmpty() || path.startsWith("/data/")) {
+        const QString storage = QStringLiteral("/storage/emulated/0");
+        const QFileInfo info(path);
+        // keep a suggested file name, drop a private folder
+        if (path.isEmpty() || info.isDir() || info.fileName().isEmpty()) {
+            return storage;
+        }
+        return storage + "/" + info.fileName();
+    }
+#endif
+    return path;
+}
+
+static io::path_t firstPath(const QStringList& paths)
+""",
+    )
+    patch(path, "#include <QFileDialog>\n", "#include <QFileDialog>\n#include <QFileInfo>\n")
+    old = "QString::fromStdString(title), dir.toQString()"
+    with open(path) as f:
+        s = f.read()
+    if old not in s:
+        print("pattern not found:", path)
+        sys.exit(1)
+    print("dialogs patched:", s.count(old))
+    with open(path, "w") as f:
+        f.write(s.replace(old, "QString::fromStdString(title), startPath(dir.toQString())"))
+
+
+start_file_dialogs_in_device_storage()
+
+
+# Interface scale slider (Preferences > Appearance), applied at the next start.
+def install_interface_scale():
+    main = "src/app/main.cpp"
+    patch(main, "#include <QApplication>\n", "#include <QApplication>\n#include <QDir>\n#include <QSettings>\n")
+    patch(
+        main,
+        "int main(int argc, char** argv)\n{\n",
+        """int main(int argc, char** argv)
+{
+#ifdef Q_OS_ANDROID
+    {
+        const QSettings scaleSettings(QDir::homePath() + "/ui-scale.ini", QSettings::IniFormat);
+        const double scale = qBound(0.6, scaleSettings.value("scale", 1.0).toDouble(), 1.3);
+        qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));
+    }
+#endif
+""",
+    )
+
+    model = "src/preferences/qml/Audacity/Preferences/appearancepreferencesmodel"
+    patch(
+        model + ".h",
+        "    Q_INVOKABLE void resetAppearancePreferencesToDefault();\n",
+        "    Q_INVOKABLE void resetAppearancePreferencesToDefault();\n"
+        "    Q_INVOKABLE double uiScale() const;\n"
+        "    Q_INVOKABLE void setUiScale(double scale);\n",
+    )
+    patch(model + ".cpp", '#include "translation.h"\n', '#include "translation.h"\n\n#include <QDir>\n#include <QSettings>\n')
+    with open(model + ".cpp", "a") as f:
+        f.write("""
+double au::appshell::AppearancePreferencesModel::uiScale() const
+{
+    const QSettings settings(QDir::homePath() + "/ui-scale.ini", QSettings::IniFormat);
+    return settings.value("scale", 1.0).toDouble();
+}
+
+void au::appshell::AppearancePreferencesModel::setUiScale(double scale)
+{
+    QSettings settings(QDir::homePath() + "/ui-scale.ini", QSettings::IniFormat);
+    settings.setValue("scale", scale);
+}
+""")
+
+    patch(
+        "src/preferences/qml/Audacity/Preferences/AppearancePreferencesPage.qml",
+        "        ThemesSection {\n",
+        """        Column {
+            width: parent.width
+            spacing: 8
+
+            StyledTextLabel {
+                text: "Interface scale: " + Math.round(scaleSlider.value * 100) + "% (close and reopen Audacity to apply)"
+            }
+
+            StyledSlider {
+                id: scaleSlider
+
+                width: Math.min(parent.width, 400)
+                height: 40
+                from: 0.6
+                to: 1.3
+                stepSize: 0.05
+                value: appearanceModel.uiScale()
+
+                onMoved: appearanceModel.setUiScale(value)
+            }
+        }
+
+        SeparatorLine {}
+
+        ThemesSection {
+""",
+    )
+
+
+install_interface_scale()
+
+# The "Customize toolbar" popup was taller than a phone screen.
+patch(
+    "src/projectscene/qml/Audacity/ProjectScene/toolbars/internal/PlaybackToolBarCustomisePopup.qml",
+    "    contentHeight: 600\n",
+    "    contentHeight: Math.min(600, ui.rootItem.height - 80)\n",
+)
+
+
+# Submenus as separate windows don't work on Android: show their items inside
+# the menu that is already open instead. Reopen the menu to go back.
+patch(
+    "muse/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml",
+    "                        onOpenSubMenuRequested: function(byHover) {\n",
+    """                        onOpenSubMenuRequested: function(byHover) {
+                            if (Qt.platform.os === "android") {
+                                if (!byHover && hasSubMenu) {
+                                    const items = subMenuItems
+                                    Qt.callLater(function() { root.model = items })
+                                }
+                                return
+                            }
+
+""",
+)
+
+# Moving clips: a touch has no hover before the press, so the clip title strip
+# reports the press itself, and the pointer position is updated on press.
+clip = "src/projectscene/qml/Audacity/ProjectScene/tracksitemsview/"
+patch(clip + "ClipItem.qml", "    signal requestSelected\n", "    signal headerPressed\n    signal requestSelected\n")
+patch(
+    clip + "ClipItem.qml",
+    "                    root.clipItemMousePositionChanged(e.x, e.y)\n\n                    var currentTime",
+    "                    root.clipItemMousePositionChanged(e.x, e.y)\n                    root.headerPressed()\n\n                    var currentTime",
+)
+patch(
+    clip + "TrackClipsContainer.qml",
+    "                                onHeaderHoveredChanged: function () {\n",
+    "                                onHeaderPressed: function () {\n"
+    "                                    root.itemHeaderPressed(itemData.key)\n"
+    "                                }\n\n"
+    "                                onHeaderHoveredChanged: function () {\n",
+)
+patch(
+    clip + "TracksItemsView.qml",
+    "                            onItemHeaderHoveredChanged: function (val) {\n",
+    "                            onItemHeaderPressed: function (itemKey) {\n"
+    "                                root.hoveredItemKey = itemKey\n"
+    "                                prv.itemHeaderPressed = true\n"
+    "                                Qt.callLater(() => prv.itemHeaderPressed = false)\n"
+    "                            }\n\n"
+    "                            onItemHeaderHoveredChanged: function (val) {\n",
+)
+patch(
+    clip + "TracksItemsView.qml",
+    "                        itemsMoveController.start(hoveredItemKey)\n",
+    "                        timeline.updateCursorPosition(e.x, e.y)\n                        itemsMoveController.start(hoveredItemKey)\n",
+)
