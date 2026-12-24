@@ -588,3 +588,99 @@ patch(
     '                            if (Qt.platform.os === "android") {\n'
     '                                console.warn("ANDDBG submenu byHover", byHover, "has", hasSubMenu, "count", subMenuItems ? subMenuItems.length : -1)\n',
 )
+
+
+# Adding an effect crashed: the list item can be created before it has an effect,
+# and the null pointer was then dereferenced.
+patch(
+    "src/projectscene/view/trackspanel/realtimeeffectlistitemmenumodel.cpp",
+    "        m_effectState = reinterpret_cast<RealtimeEffectState*>(state.toLongLong())->shared_from_this();\n",
+    """        auto* pointer = reinterpret_cast<RealtimeEffectState*>(state.toLongLong());
+        if (pointer) {
+            m_effectState = pointer->shared_from_this();
+        } else {
+            m_effectState.reset();
+        }
+""",
+)
+
+# Moving clips by touch: the main mouse area never receives a press that lands
+# on a clip title. Follow the finger with a passive handler instead, which also
+# survives the clip being recreated on another track.
+patch(
+    clip + "TracksItemsView.qml",
+    "                                prv.itemHeaderPressed = true\n                                Qt.callLater(",
+    "                                prv.itemHeaderPressed = true\n"
+    "                                prv.touchDragKey = itemKey\n"
+    "                                Qt.callLater(",
+)
+patch(
+    clip + "TracksItemsView.qml",
+    "        property bool itemHeaderPressed: false\n",
+    "        property bool itemHeaderPressed: false\n        property var touchDragKey: null\n",
+)
+patch(
+    clip + "TracksItemsView.qml",
+    """        MouseArea {
+            id: mainMouseArea
+""",
+    """        Item {
+            anchors.fill: parent
+            z: 1000
+            visible: Qt.platform.os === "android"
+
+            PointHandler {
+                id: touchDrag
+                target: null
+
+                property bool moving: false
+
+                onPointChanged: {
+                    if (!active || prv.touchDragKey === null || splitToolController.active) {
+                        return
+                    }
+
+                    const pos = point.position
+                    if (!moving) {
+                        const start = point.pressPosition
+                        if (Math.abs(pos.x - start.x) <= 8 && Math.abs(pos.y - start.y) <= 8) {
+                            return
+                        }
+                        timeline.updateCursorPosition(start.x, start.y)
+                        itemsMoveController.start(prv.touchDragKey)
+                        moving = itemsMoveController.active
+                        console.warn("ANDDBG touch drag started", moving)
+                        if (!moving) {
+                            return
+                        }
+                    }
+
+                    timeline.updateCursorPosition(pos.x, pos.y)
+                    tracksItemsView.mouseMoveActive = true
+                    itemsMoveController.update()
+                    tracksItemsView.startAutoScroll()
+                }
+
+                onActiveChanged: {
+                    if (active) {
+                        return
+                    }
+                    prv.touchDragKey = null
+                    if (!moving) {
+                        return
+                    }
+                    moving = false
+                    if (itemsMoveController.active) {
+                        root.hoveredItemKey = itemsMoveController.finish()
+                    }
+                    tracksItemsView.mouseMoveActive = false
+                    tracksItemsView.stopAutoScroll()
+                    console.warn("ANDDBG touch drag finished")
+                }
+            }
+        }
+
+        MouseArea {
+            id: mainMouseArea
+""",
+)
