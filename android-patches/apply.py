@@ -684,3 +684,13 @@ patch(
             id: mainMouseArea
 """,
 )
+
+
+# Opening a second window (the effect settings) aborted with "Failed to acquire
+# deadlock protector for eglSurface()": several render threads ask Android for
+# surfaces at once. Draw every window from the one GUI thread instead.
+patch(
+    "src/app/main.cpp",
+    '        qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));\n',
+    '        qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));\n        qputenv("QSG_RENDER_LOOP", "basic");\n',
+)
