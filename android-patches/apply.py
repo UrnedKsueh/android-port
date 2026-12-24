@@ -749,3 +749,123 @@ patch(
                     readonly property int spacing: 4
 """,
 )
+
+
+# Ask for "All files access" (needed to see project files), and make Back close
+# the open window, or send the app to the background, instead of quitting.
+def install_file_access_and_back():
+    path = "src/app/main.cpp"
+    patch(
+        path,
+        "#include <QPermissions>\n",
+        "#include <QPermissions>\n#include <QJniObject>\n#include <QKeyEvent>\n#include <QTimer>\n#include <QWindow>\n",
+    )
+    patch(
+        path,
+        "static void app_init_qrc()\n",
+        r'''#ifdef Q_OS_ANDROID
+static void requestAllFilesAccess()
+{
+    if (QNativeInterface::QAndroidApplication::sdkVersion() < 30
+        || QJniObject::callStaticMethod<jboolean>("android/os/Environment", "isExternalStorageManager")) {
+        return;
+    }
+
+    QJniObject context = QNativeInterface::QAndroidApplication::context();
+    const QString package = context.callObjectMethod("getPackageName", "()Ljava/lang/String;").toString();
+    const QJniObject action = QJniObject::fromString("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION");
+    const QJniObject uri = QJniObject::callStaticObjectMethod("android/net/Uri", "parse",
+                                                              "(Ljava/lang/String;)Landroid/net/Uri;",
+                                                              QJniObject::fromString("package:" + package).object<jstring>());
+    QJniObject intent("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V",
+                      action.object<jstring>(), uri.object());
+    intent.callObjectMethod("addFlags", "(I)Landroid/content/Intent;", jint(0x10000000)); // new task
+    context.callMethod<void>("startActivity", "(Landroid/content/Intent;)V", intent.object());
+}
+
+class AndroidBackFilter : public QObject
+{
+public:
+    using QObject::QObject;
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        if ((event->type() != QEvent::KeyPress && event->type() != QEvent::KeyRelease)
+            || static_cast<QKeyEvent*>(event)->key() != Qt::Key_Back) {
+            return QObject::eventFilter(watched, event);
+        }
+
+        if (event->type() == QEvent::KeyRelease) {
+            handleBack();
+        }
+        event->accept();
+        return true;
+    }
+
+private:
+    static void handleBack()
+    {
+        QWindowList windows;
+        for (QWindow* window : QGuiApplication::topLevelWindows()) {
+            if (window->isVisible()) {
+                windows.append(window);
+            }
+        }
+
+        // The main window is the biggest one; anything else is on top of it.
+        QWindow* main = nullptr;
+        for (QWindow* window : windows) {
+            const bool bigger = !main || window->width() * window->height() > main->width() * main->height();
+            if (bigger) {
+                main = window;
+            }
+        }
+
+        if (windows.size() > 1) {
+            QWindow* target = QGuiApplication::focusWindow();
+            while (target && target->parent()) {
+                target = target->parent();
+            }
+            if (!target || target == main || !windows.contains(target)) {
+                for (QWindow* window : windows) {
+                    if (window != main) {
+                        target = window;
+                        break;
+                    }
+                }
+            }
+            target->close();
+            return;
+        }
+
+        QJniObject activity = QNativeInterface::QAndroidApplication::context();
+        activity.callMethod<jboolean>("moveTaskToBack", "(Z)Z", jboolean(true));
+    }
+};
+#endif
+
+static void app_init_qrc()
+''',
+    )
+    patch(
+        path,
+        """        if (qApplication->checkPermission(microphonePermission) == Qt::PermissionStatus::Undetermined) {
+            qApplication->requestPermission(microphonePermission, [](const QPermission&) {});
+        }
+""",
+        """        qApplication->installEventFilter(new AndroidBackFilter(qApplication));
+        // one system screen at a time: microphone first, then file access
+        auto askForFiles = [qApplication]() {
+            QTimer::singleShot(3000, qApplication, requestAllFilesAccess);
+        };
+        if (qApplication->checkPermission(microphonePermission) == Qt::PermissionStatus::Undetermined) {
+            qApplication->requestPermission(microphonePermission, [askForFiles](const QPermission&) { askForFiles(); });
+        } else {
+            askForFiles();
+        }
+""",
+    )
+
+
+install_file_access_and_back()
+
