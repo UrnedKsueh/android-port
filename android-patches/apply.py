@@ -694,3 +694,58 @@ patch(
     '        qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));\n',
     '        qputenv("QT_SCALE_FACTOR", QByteArray::number(scale));\n        qputenv("QSG_RENDER_LOOP", "basic");\n',
 )
+
+
+# "Remove effect" (and replacing an effect) did nothing: the menu never got the
+# effect after first being created without one. Hand it over again on each tap.
+patch(
+    "src/projectscene/qml/Audacity/ProjectScene/trackspanel/RealtimeEffectListItem.qml",
+    "                menuModel.load()\n                effectMenuLoader.toggleOpened(menuModel)\n",
+    """                if (root.item) {
+                    menuModel.isMasterTrack = root.item.isMasterEffect
+                    menuModel.effectState = root.item.effectState()
+                }
+                menuModel.load()
+                effectMenuLoader.toggleOpened(menuModel)
+""",
+)
+
+# Android draws no title bar, so the effect window needs its own close button.
+viewer = "src/effects/effects_base/qml/Audacity/Effects/RealtimeEffectViewerDialog.qml"
+patch(
+    viewer,
+    "                        anchors.leftMargin: headerBar.spacing\n                        anchors.right: parent.right\n",
+    "                        anchors.leftMargin: headerBar.spacing\n                        anchors.right: closeButton.left\n                        anchors.rightMargin: headerBar.spacing\n",
+)
+patch(
+    viewer,
+    """                    BypassEffectButton {
+                        id: bypassBtn
+""",
+    """                    FlatButton {
+                        id: closeButton
+
+                        anchors.right: parent.right
+                        width: presetsBar.implicitHeight
+                        height: presetsBar.implicitHeight
+
+                        icon: IconCode.CLOSE_X_ROUNDED
+                        onClicked: root.hide()
+                    }
+
+                    BypassEffectButton {
+                        id: bypassBtn
+""",
+)
+# A Row ignores anchors, so use a plain Item to put the close button on the right.
+patch(
+    viewer,
+    """                Row {
+                    id: headerBar
+                    spacing: 4
+""",
+    """                Item {
+                    id: headerBar
+                    readonly property int spacing: 4
+""",
+)
