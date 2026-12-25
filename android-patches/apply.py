@@ -908,3 +908,26 @@ patch(
     """#elif defined(__OpenBSD__) || defined(__ANDROID__)
         wxString::Format("libavformat.so"),""",
 )
+
+
+# Buttons stayed grey after switching menus quickly: a finger never "leaves" a
+# button the way a mouse does, so don't track hover on touch screens.
+ui = "muse/framework/uicomponents/qml/Muse/UiComponents/"
+patch(
+    ui + "FlatButton.qml",
+    "        hoverEnabled: true\n",
+    '        hoverEnabled: Qt.platform.os !== "android"\n',
+)
+
+# A menu that was reopened while its old close was still pending got destroyed
+# afterwards. Keep it if it is open again.
+patch(
+    ui + "StyledMenuLoader.qml",
+    "        function unloadMenu(force) {\n",
+    """        function unloadMenu(force) {
+            if (Qt.platform.os === "android" && !force && loader.menu && loader.menu.isOpened) {
+                return
+            }
+
+""",
+)
