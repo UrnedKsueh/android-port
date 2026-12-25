@@ -884,7 +884,7 @@ patch(
 )
 
 
-# FFmpeg (M4A, WMA, ...): put the libraries built by build-ffmpeg.sh in the APK.
+# FFmpeg (M4A, WMA, ...): put the libraries built by ffmpeg-android.sh in the APK.
 patch(
     "src/app/CMakeLists.txt",
     "APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})\n",

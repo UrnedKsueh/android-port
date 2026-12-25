@@ -81,12 +81,12 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ffmpeg-android
-          key: ffmpeg-${{ env.NDK_VERSION }}-${{ hashFiles('android-patches/build-ffmpeg.sh') }}
+          key: ffmpeg-${{ env.NDK_VERSION }}-${{ hashFiles('android-patches/ffmpeg-android.sh') }}
 
       - name: Build FFmpeg
         shell: bash
         run: |
-          bash android-patches/build-ffmpeg.sh "${RUNNER_TEMP}/ffmpeg-android"
+          bash android-patches/ffmpeg-android.sh "${RUNNER_TEMP}/ffmpeg-android"
           echo "FFMPEG_ANDROID_DIR=${RUNNER_TEMP}/ffmpeg-android" >> "$GITHUB_ENV"
 
       - name: Apply Android patches
