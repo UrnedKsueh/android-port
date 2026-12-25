@@ -882,3 +882,29 @@ patch(
 #endif
 """,
 )
+
+
+# FFmpeg (M4A, WMA, ...): put the libraries built by build-ffmpeg.sh in the APK.
+patch(
+    "src/app/CMakeLists.txt",
+    "APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})\n",
+    """APPEND PROPERTY QT_ANDROID_EXTRA_LIBS ${_wx_android_libs})
+    foreach(_ffmpeg_lib avutil swresample avcodec avformat)
+        set(_ffmpeg_so "$ENV{FFMPEG_ANDROID_DIR}/lib/lib${_ffmpeg_lib}.so")
+        if(NOT EXISTS "${_ffmpeg_so}")
+            message(FATAL_ERROR "FFmpeg library missing: ${_ffmpeg_so}")
+        endif()
+        set_property(TARGET ${EXECUTABLE_NAME} APPEND PROPERTY QT_ANDROID_EXTRA_LIBS "${_ffmpeg_so}")
+    endforeach()
+""",
+)
+
+# Libraries inside an APK cannot carry a version suffix, so also look for the
+# plain name.
+patch(
+    "au3/modules/import-export/mod-ffmpeg/lib-ffmpeg-support/FFmpegFunctions.cpp",
+    """#elif defined(__OpenBSD__)
+        wxString::Format("libavformat.so"),""",
+    """#elif defined(__OpenBSD__) || defined(__ANDROID__)
+        wxString::Format("libavformat.so"),""",
+)
