@@ -869,3 +869,12 @@ static void app_init_qrc()
 
 install_file_access_and_back()
 
+
+# The real cause of "Remove effect" doing nothing: Android puts a tag in the top
+# byte of heap pointers, so the address does not fit a signed 64-bit number.
+# toLongLong() then returns 0 and the menu loses its effect.
+patch(
+    "src/projectscene/view/trackspanel/realtimeeffectlistitemmenumodel.cpp",
+    "state.toLongLong()",
+    "state.toULongLong()",
+)
