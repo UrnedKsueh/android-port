@@ -558,38 +558,6 @@ patch(
 with open("muse/framework/global/CMakeLists.txt", "a") as f:
     f.write("\nif (ANDROID)\n    target_link_libraries(muse_global PRIVATE log)\nendif()\n")
 
-# Trace the clip drag and the submenus that still don't open.
-patch(
-    clip + "TracksItemsView.qml",
-    "                if (e.button === Qt.LeftButton) {\n                    if ((root.itemHeaderHovered",
-    """                console.warn("ANDDBG press", Math.round(e.x), Math.round(e.y), "headerHovered", root.itemHeaderHovered,
-                             "headerPressed", prv.itemHeaderPressed, "item", JSON.stringify(root.hoveredItemKey))
-
-                if (e.button === Qt.LeftButton) {
-                    if ((root.itemHeaderHovered""",
-)
-patch(
-    clip + "TracksItemsView.qml",
-    "                    selectionViewController.onPositionChanged(timeline.context.positionToTime(e.x), e.y)\n\n                    snapGuidelineToPosition(e.x)\n",
-    """                    console.warn("ANDDBG drag without move: active", itemsMoveController.active, "moved", itemWasMoved, "pressed", pressed)
-                    selectionViewController.onPositionChanged(timeline.context.positionToTime(e.x), e.y)
-
-                    snapGuidelineToPosition(e.x)
-""",
-)
-patch(
-    clip + "ClipItem.qml",
-    "                    root.headerPressed()\n",
-    '                    console.warn("ANDDBG clip title pressed")\n                    root.headerPressed()\n',
-)
-patch(
-    "muse/framework/uicomponents/qml/Muse/UiComponents/internal/StyledMenu.qml",
-    '                            if (Qt.platform.os === "android") {\n',
-    '                            if (Qt.platform.os === "android") {\n'
-    '                                console.warn("ANDDBG submenu byHover", byHover, "has", hasSubMenu, "count", subMenuItems ? subMenuItems.length : -1)\n',
-)
-
-
 # Adding an effect crashed: the list item can be created before it has an effect,
 # and the null pointer was then dereferenced.
 patch(
@@ -649,7 +617,6 @@ patch(
                         timeline.updateCursorPosition(start.x, start.y)
                         itemsMoveController.start(prv.touchDragKey)
                         moving = itemsMoveController.active
-                        console.warn("ANDDBG touch drag started", moving)
                         if (!moving) {
                             return
                         }
@@ -675,7 +642,6 @@ patch(
                     }
                     tracksItemsView.mouseMoveActive = false
                     tracksItemsView.stopAutoScroll()
-                    console.warn("ANDDBG touch drag finished")
                 }
             }
         }
@@ -877,4 +843,42 @@ patch(
     "src/projectscene/view/trackspanel/realtimeeffectlistitemmenumodel.cpp",
     "state.toLongLong()",
     "state.toULongLong()",
+)
+
+
+# Toolbar layouts (Classic, Music, Modern) failed to load: their files are
+# installed beside the program on desktop and were never put into the APK.
+# Embed them, and unpack a writable copy on first use.
+for name in ("Classic", "Music", "Modern"):
+    patch(
+        "src/app/app.qrc",
+        "        <file>configs/workspaces.cfg</file>\n",
+        "        <file>configs/workspaces.cfg</file>\n"
+        f'        <file alias="workspaces/{name}.mws">../../share/workspaces/{name}.mws</file>\n',
+    )
+
+workspaces = "muse/framework/workspace/internal/workspaceconfiguration.cpp"
+patch(
+    workspaces,
+    '#include "settings.h"\n',
+    '#include "settings.h"\n\n#include <QDir>\n#include <QFile>\n#include <QStandardPaths>\n',
+)
+patch(
+    workspaces,
+    '        result.emplace_back(appDir + "/workspaces/" + builtinWorkspaceFileVal.toString());\n',
+    """#ifdef Q_OS_ANDROID
+        const QString name = QString::fromStdString(builtinWorkspaceFileVal.toString());
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/builtin-workspaces";
+        const QString target = dir + "/" + name;
+        if (!QFile::exists(target)) {
+            QDir().mkpath(dir);
+            if (QFile::copy(":/workspaces/" + name, target)) {
+                QFile::setPermissions(target, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            }
+        }
+        result.emplace_back(target);
+#else
+        result.emplace_back(appDir + "/workspaces/" + builtinWorkspaceFileVal.toString());
+#endif
+""",
 )
