@@ -931,3 +931,32 @@ patch(
 
 """,
 )
+
+
+# Temporary trace for the stuck menu bar (search the log for MENUDBG).
+bar = "src/appshell/qml/Audacity/AppShell/platform/AppMenuBar.qml"
+patch(
+    bar,
+    """                onClicked: {
+                    appMenuModel.openMenu(radioButtonDelegate.menuId, false)
+""",
+    """                onClicked: {
+                    console.warn("MENUDBG tap", radioButtonDelegate.menuId, "loaderActive", menuLoader.isMenuOpened,
+                                 "shown", menuLoader.menu ? menuLoader.menu.isOpened : "none", "current", menuLoader.menuId)
+                    appMenuModel.openMenu(radioButtonDelegate.menuId, false)
+""",
+)
+patch(
+    bar,
+    "            appMenuModel.openedMenuId = menuLoader.menuId\n",
+    """            console.warn("MENUDBG opened", menuLoader.menuId, "shown", menuLoader.menu ? menuLoader.menu.isOpened : "none")
+            appMenuModel.openedMenuId = menuLoader.menuId
+""",
+)
+patch(
+    bar,
+    '            appMenuModel.openedMenuId = ""\n',
+    """            console.warn("MENUDBG closed", menuLoader.menuId)
+            appMenuModel.openedMenuId = ""
+""",
+)
